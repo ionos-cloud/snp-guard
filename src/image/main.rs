@@ -18,7 +18,7 @@ use dirs::config_dir;
 use hpke::{
     aead::AesGcm256,
     kdf::HkdfSha256,
-    kem::{Kem, X25519HkdfSha256},
+    kem::{Kem, XWing},
     Deserializable, OpModeS, Serializable,
 };
 use pem::parse as pem_parse;
@@ -120,7 +120,7 @@ enum Command {
         #[arg(long)]
         ca_cert: Option<PathBuf>,
         /// Optional: Override identity public key path (uses config if not provided).
-        /// This Ed25519 public key is baked into the initrd as /etc/snpguard/identity.pub
+        /// This ML-DSA-87 public key is baked into the initrd as /etc/snpguard/identity.pub
         /// so the guest can verify renewal responses from the attestation server.
         #[arg(long)]
         identity_pub: Option<PathBuf>,
@@ -1592,13 +1592,14 @@ fn run_convert(
             bail!("Invalid ingestion public key PEM tag (expected PUBLIC KEY)");
         }
 
-        let ingestion_pub_bytes: [u8; 32] = ingestion_pub_pem
-            .contents()
-            .try_into()
-            .map_err(|_| anyhow!("Invalid ingestion public key length (expected 32 bytes)"))?;
-
-        let server_pub = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&ingestion_pub_bytes)
-            .map_err(|e| anyhow!("Failed to create ingestion public key: {}", e))?;
+        let server_pub = <XWing as Kem>::PublicKey::from_bytes(ingestion_pub_pem.contents())
+            .map_err(|e| {
+                anyhow!(
+                    "Invalid ingestion public key (not X-Wing), please re-run \
+                     'snpguard-client config login' ({})",
+                    e
+                )
+            })?;
 
         // Load unsealing private key
         let unsealing_priv_pem_str = fs::read_to_string(&unsealing_priv_path)
@@ -1617,14 +1618,9 @@ fn run_convert(
             .map_err(|_| anyhow!("Invalid unsealing private key length (expected 32 bytes)"))?;
 
         // Encrypt with HPKE
-        let mut rng = OsRng;
-        let (encapped_key, mut sender_ctx) = hpke::setup_sender::<
-            AesGcm256,
-            HkdfSha256,
-            X25519HkdfSha256,
-            _,
-        >(&OpModeS::Base, &server_pub, &[], &mut rng)
-        .map_err(|e| anyhow!("HPKE setup failed: {}", e))?;
+        let (encapped_key, mut sender_ctx) =
+            hpke::setup_sender::<AesGcm256, HkdfSha256, XWing>(&OpModeS::Base, &server_pub, &[])
+                .map_err(|e| anyhow!("HPKE setup failed: {}", e))?;
 
         let ciphertext = sender_ctx
             .seal(&unsealing_priv_bytes, &[])

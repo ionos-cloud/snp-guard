@@ -6,24 +6,26 @@ use anyhow::{anyhow, Result};
 use hpke::{
     aead::AesGcm256,
     kdf::HkdfSha256,
-    kem::{Kem, X25519HkdfSha256},
+    kem::{Kem, XWing},
     Deserializable, OpModeR, OpModeS, Serializable,
 };
 use pem::{EncodeConfig, Pem};
-use rand::rngs::OsRng;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+/// Server ingestion keypair: X-Wing (X25519 + ML-KEM-768) HPKE keys used to
+/// encrypt the unsealing, ID and Auth private keys at rest and in transit.
 pub struct IngestionKeys {
-    pub private_key: <X25519HkdfSha256 as Kem>::PrivateKey,
-    pub public_key: <X25519HkdfSha256 as Kem>::PublicKey,
+    pub private_key: <XWing as Kem>::PrivateKey,
+    pub public_key: <XWing as Kem>::PublicKey,
 }
 
 impl IngestionKeys {
     pub fn load_or_create(priv_path: &Path, pub_path: &Path) -> Result<Self> {
         if priv_path.exists() && pub_path.exists() {
-            // Load existing keys (non-standard PEM format - raw 32-byte keys wrapped in PEM)
+            // Load existing keys (non-standard PEM format - raw keys wrapped in PEM:
+            // 32-byte X-Wing seed for the private key, 1216 bytes for the public key)
             let priv_pem = fs::read_to_string(priv_path)?;
             let pub_pem = fs::read_to_string(pub_path)?;
 
@@ -37,19 +39,20 @@ impl IngestionKeys {
                 return Err(anyhow!("Invalid public key PEM tag"));
             }
 
-            let private_bytes: [u8; 32] = priv_pem_parsed
-                .contents()
-                .try_into()
-                .map_err(|_| anyhow!("Invalid private key length"))?;
-            let public_bytes: [u8; 32] = pub_pem_parsed
-                .contents()
-                .try_into()
-                .map_err(|_| anyhow!("Invalid public key length"))?;
-
-            let private_key = <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(&private_bytes)
+            let public_key = <XWing as Kem>::PublicKey::from_bytes(pub_pem_parsed.contents())
+                .map_err(|e| {
+                    anyhow!(
+                        "Invalid ingestion public key {:?}: keys from before the \
+                         X-Wing switch are not supported; remove {:?} and {:?} to \
+                         generate new ones, then re-register all images ({})",
+                        pub_path,
+                        priv_path,
+                        pub_path,
+                        e
+                    )
+                })?;
+            let private_key = <XWing as Kem>::PrivateKey::from_bytes(priv_pem_parsed.contents())
                 .map_err(|e| anyhow!("Failed to create private key: {}", e))?;
-            let public_key = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&public_bytes)
-                .map_err(|e| anyhow!("Failed to create public key: {}", e))?;
 
             Ok(IngestionKeys {
                 private_key,
@@ -57,8 +60,7 @@ impl IngestionKeys {
             })
         } else {
             // Generate new keys
-            let mut rng = OsRng;
-            let (private_key, public_key) = <X25519HkdfSha256 as Kem>::gen_keypair(&mut rng);
+            let (private_key, public_key) = <XWing as Kem>::gen_keypair();
             let private_bytes = private_key.to_bytes();
             let public_bytes = public_key.to_bytes();
 
@@ -130,8 +132,8 @@ impl IngestionKeys {
     }
 
     #[allow(dead_code)]
-    pub fn get_public_key_bytes(&self) -> [u8; 32] {
-        self.public_key.to_bytes().into()
+    pub fn get_public_key_bytes(&self) -> Vec<u8> {
+        self.public_key.to_bytes().to_vec()
     }
 
     #[allow(dead_code)]
@@ -141,15 +143,12 @@ impl IngestionKeys {
 
     /// Encrypt plaintext using HPKE with the ingestion public key
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
-        let mut rng = OsRng;
-        let (encapped_key, mut sender_ctx) =
-            hpke::setup_sender::<AesGcm256, HkdfSha256, X25519HkdfSha256, _>(
-                &OpModeS::Base,
-                &self.public_key,
-                &[],
-                &mut rng,
-            )
-            .map_err(|e| anyhow!("HPKE setup failed: {}", e))?;
+        let (encapped_key, mut sender_ctx) = hpke::setup_sender::<AesGcm256, HkdfSha256, XWing>(
+            &OpModeS::Base,
+            &self.public_key,
+            &[],
+        )
+        .map_err(|e| anyhow!("HPKE setup failed: {}", e))?;
 
         let ciphertext = sender_ctx
             .seal(plaintext, &[])
@@ -165,16 +164,17 @@ impl IngestionKeys {
 
     /// Decrypt ciphertext using HPKE with the ingestion private key
     pub fn decrypt(&self, db_blob: &[u8]) -> Result<Vec<u8>> {
-        if db_blob.len() < 32 {
+        let enc_len = <<XWing as Kem>::EncappedKey as Serializable>::size();
+        if db_blob.len() < enc_len {
             return Err(anyhow!("Blob too short"));
         }
 
-        let (encapped_bytes, ciphertext) = db_blob.split_at(32);
+        let (encapped_bytes, ciphertext) = db_blob.split_at(enc_len);
 
-        let encapped_key = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(encapped_bytes)
+        let encapped_key = <XWing as Kem>::EncappedKey::from_bytes(encapped_bytes)
             .map_err(|e| anyhow!("Failed to create encapped key: {}", e))?;
 
-        let mut receiver_ctx = hpke::setup_receiver::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+        let mut receiver_ctx = hpke::setup_receiver::<AesGcm256, HkdfSha256, XWing>(
             &OpModeR::Base,
             &self.private_key,
             &encapped_key,
@@ -192,28 +192,18 @@ impl IngestionKeys {
 
 /// Encrypt plaintext using a public key (for client-side encryption)
 pub fn encrypt_with_public_key(public_key_pem: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
-    // Parse non-standard PEM format - raw 32-byte key wrapped in PEM
+    // Parse non-standard PEM format - raw 1216-byte X-Wing key wrapped in PEM
     let pub_pem_parsed = pem::parse(public_key_pem)?;
     if pub_pem_parsed.tag() != "PUBLIC KEY" {
         return Err(anyhow!("Invalid public key PEM tag"));
     }
 
-    let public_bytes: [u8; 32] = pub_pem_parsed
-        .contents()
-        .try_into()
-        .map_err(|_| anyhow!("Invalid public key length"))?;
+    let server_pub = <XWing as Kem>::PublicKey::from_bytes(pub_pem_parsed.contents())
+        .map_err(|e| anyhow!("Invalid X-Wing public key: {}", e))?;
 
-    let server_pub = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&public_bytes)
-        .map_err(|e| anyhow!("Failed to create public key: {}", e))?;
-
-    let mut rng = OsRng;
-    let (encapped_key, mut sender_ctx) = hpke::setup_sender::<
-        AesGcm256,
-        HkdfSha256,
-        X25519HkdfSha256,
-        _,
-    >(&OpModeS::Base, &server_pub, &[], &mut rng)
-    .map_err(|e| anyhow!("HPKE setup failed: {}", e))?;
+    let (encapped_key, mut sender_ctx) =
+        hpke::setup_sender::<AesGcm256, HkdfSha256, XWing>(&OpModeS::Base, &server_pub, &[])
+            .map_err(|e| anyhow!("HPKE setup failed: {}", e))?;
 
     let ciphertext = sender_ctx
         .seal(plaintext, &[])

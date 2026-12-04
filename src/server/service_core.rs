@@ -21,10 +21,9 @@ use entity::{token, vm, vm_registration};
 use hpke::{
     aead::AesGcm256,
     kdf::HkdfSha256,
-    kem::{Kem, X25519HkdfSha256},
+    kem::{Kem, XWing},
     Deserializable, OpModeR, OpModeS, Serializable,
 };
-use rand::rngs::OsRng;
 use sev::firmware::guest::AttestationReport;
 use sev::parser::ByteParser;
 use sha2::{Digest, Sha512};
@@ -234,14 +233,15 @@ fn reencrypt_sealed_blob(
     client_pub_bytes: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     // Validate sealed blob length
-    if sealed_blob.len() < 32 {
+    let enc_len = <<XWing as Kem>::EncappedKey as Serializable>::size();
+    if sealed_blob.len() < enc_len {
         return Err("Client blob corrupted (too short)".to_string());
     }
 
     // Split sealed blob into encapped key and ciphertext
-    let (vmk_encapped_bytes, vmk_ciphertext) = sealed_blob.split_at(32);
+    let (vmk_encapped_bytes, vmk_ciphertext) = sealed_blob.split_at(enc_len);
 
-    // Validate unsealing private key length (should be exactly 32 bytes)
+    // Validate unsealing private key length (32-byte X-Wing seed)
     if unsealing_priv_bytes.len() != 32 {
         return Err(format!(
             "Invalid unsealing private key length: expected 32 bytes, got {}",
@@ -254,7 +254,7 @@ fn reencrypt_sealed_blob(
         .try_into()
         .map_err(|_| "Failed to convert to 32-byte array".to_string())?;
 
-    let unsealing_priv = match <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(&priv_bytes) {
+    let unsealing_priv = match <XWing as Kem>::PrivateKey::from_bytes(&priv_bytes) {
         Ok(k) => k,
         Err(e) => {
             return Err(format!("Invalid unsealing private key format: {}", e));
@@ -262,16 +262,15 @@ fn reencrypt_sealed_blob(
     };
 
     // Parse VMK encapped key
-    let vmk_encapped_key =
-        match <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(vmk_encapped_bytes) {
-            Ok(k) => k,
-            Err(e) => {
-                return Err(format!("Failed to create VMK encapped key: {}", e));
-            }
-        };
+    let vmk_encapped_key = match <XWing as Kem>::EncappedKey::from_bytes(vmk_encapped_bytes) {
+        Ok(k) => k,
+        Err(e) => {
+            return Err(format!("Failed to create VMK encapped key: {}", e));
+        }
+    };
 
     // Unseal VMK using unsealing private key
-    let mut unsealing_ctx = match hpke::setup_receiver::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+    let mut unsealing_ctx = match hpke::setup_receiver::<AesGcm256, HkdfSha256, XWing>(
         &OpModeR::Base,
         &unsealing_priv,
         &vmk_encapped_key,
@@ -291,21 +290,18 @@ fn reencrypt_sealed_blob(
     };
 
     // Reseal VMK for client session using client's ephemeral pub
-    let client_pub = match <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(client_pub_bytes) {
+    let client_pub = match <XWing as Kem>::PublicKey::from_bytes(client_pub_bytes) {
         Ok(k) => k,
         Err(e) => {
             return Err(format!("Invalid client public key: {}", e));
         }
     };
 
-    let mut rng = OsRng;
-    let (encapped_key, mut sender_ctx) = match hpke::setup_sender::<
-        AesGcm256,
-        HkdfSha256,
-        X25519HkdfSha256,
-        _,
-    >(&OpModeS::Base, &client_pub, &[], &mut rng)
-    {
+    let (encapped_key, mut sender_ctx) = match hpke::setup_sender::<AesGcm256, HkdfSha256, XWing>(
+        &OpModeS::Base,
+        &client_pub,
+        &[],
+    ) {
         Ok((enc, ctx)) => (enc, ctx),
         Err(e) => {
             return Err(format!("Failed to setup session encryption: {}", e));
@@ -342,7 +338,7 @@ pub async fn verify_report_core(
         fail!("sealed_blob is required".to_string());
     }
 
-    if req.client_pub_bytes.len() != 32 {
+    if req.client_pub_bytes.len() != <<XWing as Kem>::PublicKey as Serializable>::size() {
         fail!(format!(
             "Invalid client_pub_bytes length: {}",
             req.client_pub_bytes.len()
@@ -668,7 +664,10 @@ pub async fn renew_record_core(state: Arc<ServiceState>, req: RenewRequest) -> R
     resp_payload
         .encode(&mut resp_payload_bytes)
         .expect("RenewResponsePayload encode");
-    let signature = state.identity_key.sign(&resp_payload_bytes);
+    let signature = match state.identity_key.sign(&resp_payload_bytes) {
+        Ok(sig) => sig,
+        Err(e) => fail!(format!("Failed to sign renewal response: {}", e)),
+    };
 
     RenewResponse {
         success: true,

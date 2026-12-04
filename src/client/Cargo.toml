@@ -11,7 +11,7 @@ path = "main.rs"
 boot = { path = "../boot" }
 common = { path = "../common" }
 tokio = { version = "1.0", features = ["rt", "macros", "net"] }
-rustls = { version = "0.23", features = ["ring"] }
+rustls = "0.23"
 tokio-rustls = "0.26"
 prost = "0.13"
 anyhow = "1.0"
@@ -25,11 +25,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures = "0.3"
 hex = "0.4"
-# HPKE for encrypting unsealing private key
-hpke = "0.10"
+# HPKE (X-Wing: X25519 + ML-KEM-768) for encrypting unsealing private key
+hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "mlkem", "aes"] }
 pem = "3.0"
 rand = { version = "0.8", features = ["std_rng"] }
 sha2 = "0.10"
-ring = { version = "0.17", features = ["std"] }
+aws-lc-rs = "1"
 chrono = "0.4"
 rustix = { version = "1", features = ["process", "mount"] }

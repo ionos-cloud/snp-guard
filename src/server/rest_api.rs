@@ -89,7 +89,7 @@ async fn get_public_info(State(state): State<Arc<ServiceState>>) -> Response {
         }
     };
 
-    // Get identity public key (Ed25519; to be baked into guest initrd)
+    // Get identity public key (ML-DSA-87; to be baked into guest initrd)
     let identity_pub_key = match state.identity_key.get_public_key_pem() {
         Ok(pem) => pem,
         Err(e) => {

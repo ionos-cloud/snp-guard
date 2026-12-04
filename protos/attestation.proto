@@ -18,13 +18,13 @@ message NonceResponse {
 message AttestationRequest {
   bytes report_data = 1;           // SEV-SNP attestation report (binary)
   bytes server_nonce = 2;           // Server nonce (64 bytes) used for binding
-  bytes client_pub_bytes = 3;       // X25519 Session Public Key (32 bytes)
-  bytes sealed_blob = 4;           // HPKE-encrypted VMK blob [Encapped_Key (32 bytes) || Ciphertext]
+  bytes client_pub_bytes = 3;       // X-Wing Session Public Key (1216 bytes)
+  bytes sealed_blob = 4;           // HPKE-encrypted VMK blob [Encapped_Key (1120 bytes) || Ciphertext]
 }
 
 message AttestationResponse {
   bool success = 1;
-  bytes encapped_key = 2;          // HPKE Encapsulated Key (32 bytes) - Server Ephemeral Pub
+  bytes encapped_key = 2;          // HPKE X-Wing Encapsulated Key (1120 bytes)
   bytes ciphertext = 3;             // Session-encrypted VMK (HPKE ciphertext)
   string error_message = 4;         // Error message if success is false
 }
@@ -53,11 +53,11 @@ message RenewRequestPayload {
 message RenewResponse {
   bool success = 1;
   optional string error_message = 2;
-  optional bytes signature = 3;    // Ed25519 over payload_bytes; verify BEFORE deserializing
+  optional bytes signature = 3;    // ML-DSA-87 over payload_bytes; verify BEFORE deserializing
   optional bytes payload_bytes = 4; // pre-serialized RenewResponsePayload
 }
 
-// Serialized into RenewResponse.payload_bytes; covered by the Ed25519 signature.
+// Serialized into RenewResponse.payload_bytes; covered by the ML-DSA-87 signature.
 // Client must verify signature first, then check client_nonce matches the request.
 message RenewResponsePayload {
   string id = 1;                    // UUID of the newly created pending record

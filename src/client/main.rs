@@ -15,7 +15,7 @@ use dirs::config_dir;
 use hpke::{
     aead::AesGcm256,
     kdf::HkdfSha256,
-    kem::{Kem, X25519HkdfSha256},
+    kem::{Kem, XWing},
     Deserializable, OpModeR, OpModeS, Serializable,
 };
 use prost::Message;
@@ -48,7 +48,7 @@ enum AttestCmd {
     },
     /// Request a renewal of the current attestation record from inside the running VM
     Renew {
-        /// Path to the server Ed25519 identity public key (PEM) used to verify the response
+        /// Path to the server ML-DSA-87 identity public key (PEM) used to verify the response
         #[arg(
             long,
             value_name = "PATH",
@@ -277,9 +277,10 @@ enum ManageCmd {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    // Install ring as the rustls crypto provider before any TLS operations.
+    // Install aws-lc-rs as the rustls crypto provider before any TLS operations
+    // (prefers the X25519MLKEM768 post-quantum hybrid key exchange).
     // Required for the raw TLS connection used during TOFU cert capture.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
     match cli.cmd {
         Command::Attest {
@@ -517,7 +518,7 @@ impl ServerCertVerifier for CertCapture {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        rustls::crypto::aws_lc_rs::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -655,7 +656,6 @@ fn build_client_from_bytes(ca_pem: &[u8]) -> Result<reqwest::Client> {
 async fn run_attest_report(url: &str, ca_cert: Option<&str>, sealed_blob: &Path) -> Result<()> {
     let client = build_client_maybe_pinned(ca_cert)?;
     let base = normalize_https(url)?;
-    let mut rng = OsRng;
 
     // Get server nonce
     let mut buf = Vec::new();
@@ -675,8 +675,8 @@ async fn run_attest_report(url: &str, ca_cert: Option<&str>, sealed_blob: &Path)
     }
     let server_nonce = nonce_resp.nonce;
 
-    // Generate ephemeral session key (X25519)
-    let (client_secret, client_public) = <X25519HkdfSha256 as Kem>::gen_keypair(&mut rng);
+    // Generate ephemeral session key (X-Wing: X25519 + ML-KEM-768)
+    let (client_secret, client_public) = <XWing as Kem>::gen_keypair();
     let client_pub_bytes = client_public.to_bytes().to_vec();
 
     // Create binding hash: SHA512(server_nonce || client_pub_bytes)
@@ -726,11 +726,11 @@ async fn run_attest_report(url: &str, ca_cert: Option<&str>, sealed_blob: &Path)
     }
 
     // Parse server's encapped key
-    let encapped = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(&verify_resp.encapped_key)
+    let encapped = <XWing as Kem>::EncappedKey::from_bytes(&verify_resp.encapped_key)
         .map_err(|_| anyhow!("Invalid server encapped key"))?;
 
     // Setup HPKE receiver
-    let mut receiver_ctx = hpke::setup_receiver::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+    let mut receiver_ctx = hpke::setup_receiver::<AesGcm256, HkdfSha256, XWing>(
         &OpModeR::Base,
         &client_secret,
         &encapped,
@@ -1015,7 +1015,7 @@ async fn run_attest_renew(
         );
     }
 
-    // Verify the Ed25519 signature before trusting any response content.
+    // Verify the ML-DSA-87 signature before trusting any response content.
     let sig = renew_resp
         .signature
         .ok_or_else(|| anyhow!("Server response missing signature"))?;
@@ -1027,9 +1027,12 @@ async fn run_attest_renew(
     let identity_pub_bytes = pem::parse(identity_pub_pem)
         .context("Failed to parse identity.pub PEM")?
         .into_contents();
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &identity_pub_bytes)
-        .verify(&resp_payload_bytes, &sig)
-        .map_err(|_| anyhow!("Ed25519 signature verification failed"))?;
+    aws_lc_rs::signature::UnparsedPublicKey::new(
+        &aws_lc_rs::signature::ML_DSA_87,
+        &identity_pub_bytes,
+    )
+    .verify(&resp_payload_bytes, &sig)
+    .map_err(|_| anyhow!("ML-DSA-87 signature verification failed"))?;
 
     let resp_payload = RenewResponsePayload::decode(resp_payload_bytes.as_slice())
         .context("Decode RenewResponsePayload")?;
@@ -1343,22 +1346,18 @@ fn encrypt_unsealing_key_hpke(plain_key_path: &Path) -> Result<Vec<u8>> {
     if pub_pem_parsed.tag() != "PUBLIC KEY" {
         bail!("Invalid ingestion public key PEM tag");
     }
-    let public_bytes: [u8; 32] = pub_pem_parsed
-        .contents()
-        .try_into()
-        .map_err(|_| anyhow!("Invalid public key length"))?;
+    let server_pub =
+        <XWing as Kem>::PublicKey::from_bytes(pub_pem_parsed.contents()).map_err(|e| {
+            anyhow!(
+                "Invalid ingestion public key (not X-Wing), please re-run \
+                 'config login' ({})",
+                e
+            )
+        })?;
 
-    let server_pub = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&public_bytes)
-        .map_err(|e| anyhow!("Failed to create public key: {}", e))?;
-
-    let mut rng = OsRng;
-    let (encapped_key, mut sender_ctx) = hpke::setup_sender::<
-        AesGcm256,
-        HkdfSha256,
-        X25519HkdfSha256,
-        _,
-    >(&OpModeS::Base, &server_pub, &[], &mut rng)
-    .map_err(|e| anyhow!("HPKE setup failed: {}", e))?;
+    let (encapped_key, mut sender_ctx) =
+        hpke::setup_sender::<AesGcm256, HkdfSha256, XWing>(&OpModeS::Base, &server_pub, &[])
+            .map_err(|e| anyhow!("HPKE setup failed: {}", e))?;
 
     let ciphertext = sender_ctx
         .seal(&unsealing_key_bytes, &[])
@@ -1760,7 +1759,7 @@ async fn run_config(action: ConfigCmd) -> Result<()> {
             // Compute fingerprints.
             // CA cert: SHA256 of the DER bytes (canonical, PEM-encoder-independent).
             // Matches the server's print_key_fingerprints which also hashes DER.
-            // Public keys: SHA256 of the raw 32-byte key material extracted from the PEM.
+            // Public keys: SHA256 of the raw key material extracted from the PEM.
             let ca_fp = {
                 let ca_certs = if chain.len() == 1 {
                     &chain[..]
@@ -1866,7 +1865,7 @@ async fn run_config(action: ConfigCmd) -> Result<()> {
                 fs::set_permissions(&ingestion_key_dest, fs::Permissions::from_mode(0o600))?;
             }
 
-            // Save identity public key (Ed25519; to be baked into guest initrd)
+            // Save identity public key (ML-DSA-87; to be baked into guest initrd)
             fs::write(&identity_key_dest, identity_pub_key.as_bytes())?;
             #[cfg(unix)]
             {

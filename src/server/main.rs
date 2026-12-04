@@ -12,7 +12,7 @@ use axum_server::tls_rustls::RustlsConfig;
 use clap::Parser;
 use migration::{Migrator, MigratorTrait};
 use rand::RngCore;
-use rustls::crypto::ring::default_provider as ring_crypto_provider;
+use rustls::crypto::aws_lc_rs::default_provider as aws_lc_rs_crypto_provider;
 use sea_orm::Database;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -51,10 +51,11 @@ mod web;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
-    // Ensure rustls has a crypto provider (ring) installed
-    ring_crypto_provider()
+    // Ensure rustls has a crypto provider (aws-lc-rs) installed; it prefers
+    // the X25519MLKEM768 post-quantum hybrid key exchange
+    aws_lc_rs_crypto_provider()
         .install_default()
-        .expect("install ring crypto provider");
+        .expect("install aws-lc-rs crypto provider");
 
     let data_dir = std::env::var("DATA_DIR").unwrap_or_else(|_| "/data".to_string());
     let paths = config::DataPaths::new(&data_dir)?;
@@ -95,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &paths.ingestion_pub,
     )?);
 
-    // Identity key (Ed25519 signing keypair; public key baked into guest initrd)
+    // Identity key (ML-DSA-87 signing keypair; public key baked into guest initrd)
     let identity_key = Arc::new(identity_key::IdentityKey::load_or_create(
         &paths.identity_key,
         &paths.identity_pub,
@@ -199,7 +200,7 @@ fn print_key_fingerprints(
         None => "not applicable (platform TLS mode)".to_string(),
     };
 
-    // Public keys: SHA256 of raw 32-byte key material
+    // Public keys: SHA256 of raw key material
     let ingestion_fp = hex::encode(Sha256::digest(ingestion_keys.get_public_key_bytes()));
     let identity_fp = hex::encode(Sha256::digest(identity_key.get_public_key_bytes()));
 

@@ -32,7 +32,7 @@ axum-server = { version = "0.7", features = ["tls-rustls"] }
 prost = "0.13"
 
 # TLS
-rustls = { version = "0.23", features = ["ring"] }
+rustls = "0.23"
 rustls-pemfile = "2.1"
 
 # DB
@@ -51,13 +51,14 @@ tempfile = "3.8"
 tokio-util = { version = "0.7", features = ["io"] }
 bytes = "1.5"
 ring = "0.17"
+aws-lc-rs = "1"
 thiserror = "1.0"
 sev = { version = "7.1.0", default-features = false, features = ["snp"] }
 once_cell = "1.19"
 cookie = "0.18"
 openssl = { version = "0.10", features = ["vendored"] }
 rcgen = "0.12"
-# HPKE for hybrid public key encryption
-hpke = "0.10"
+# HPKE (X-Wing: X25519 + ML-KEM-768) for hybrid public key encryption
+hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "mlkem", "aes"] }
 pem = "3.0"
 sha2 = "0.10"
