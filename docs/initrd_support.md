@@ -130,7 +130,7 @@ ls -la staging/initrd.img
 The initrd contains:
 - `/usr/bin/snpguard-client` (client binary)
 - `/etc/snpguard/ca.pem` (CA certificate; only present for self-signed / private CA deployments)
-- `/etc/snpguard/identity.pub` (server Ed25519 identity public key, used to verify renewal responses)
+- `/etc/snpguard/identity.pub` (server ML-DSA-87 identity public key, used to verify renewal responses)
 - `/etc/snpguard/attest.url` (attestation URL)
 - `/etc/snpguard/vmk.sealed` (sealed VMK blob)
 - The attestation script in `scripts/local-top/snpguard-attest`

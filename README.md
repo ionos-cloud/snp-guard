@@ -120,9 +120,9 @@ Management Web UI.
 make run-server
 ```
 
-On first start, the server generates a master password, an HPKE
-ingestion keypair, and an Ed25519 identity keypair, printing the
-master password to stdout. Copy it, then:
+On first start, the server generates a master password, an X-Wing
+(X25519 + ML-KEM-768) HPKE ingestion keypair, and an ML-DSA-87 identity
+keypair, printing the master password to stdout. Copy it, then:
 
 * Navigate to the Web Dashboard at https://${HOSTNAME_OR_IP}:3000
 * Log in with the master password

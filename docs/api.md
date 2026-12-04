@@ -29,7 +29,7 @@ Content-Type: application/x-protobuf
 #### GET `/v1/public/info`
 
 Get the server's public keys for image conversion and TOFU (Trust On First Use) authentication.
-Returns the HPKE ingestion public key used to encrypt the unsealing private key, and the Ed25519
+Returns the HPKE ingestion public key used to encrypt the unsealing private key, and the ML-DSA-87
 identity public key used to sign artifacts delivered to guests.
 
 **Note**: The TLS CA certificate is no longer part of this response.  During `config login` the
@@ -47,9 +47,9 @@ CA does not need to travel over an unauthenticated REST call.
     "identity_pub_key": "-----BEGIN PUBLIC KEY-----\n..."
   }
   ```
-  - `ingestion_pub_key`: X25519 HPKE public key (raw 32 bytes, non-standard PEM). Used to encrypt
+  - `ingestion_pub_key`: X-Wing HPKE public key (raw 1216 bytes, non-standard PEM). Used to encrypt
     the unsealing private key before uploading it to the server during image registration.
-  - `identity_pub_key`: Ed25519 public key (raw 32 bytes, non-standard PEM). Stable server signing
+  - `identity_pub_key`: ML-DSA-87 public key (raw 2592 bytes, non-standard PEM). Stable server signing
     key; to be baked into the guest initrd so the guest can verify artifacts received from the server
     without a separate network round-trip.
 
@@ -120,11 +120,11 @@ covered by the SNP hardware signature.
 message RenewResponse {
   bool success = 1;
   optional string error_message = 2;
-  optional bytes signature = 3;    // Ed25519 over payload_bytes; verify BEFORE deserializing
+  optional bytes signature = 3;    // ML-DSA-87 over payload_bytes; verify BEFORE deserializing
   optional bytes payload_bytes = 4; // Pre-serialized RenewResponsePayload
 }
 
-// Serialized into RenewResponse.payload_bytes; covered by the Ed25519 signature.
+// Serialized into RenewResponse.payload_bytes; covered by the ML-DSA-87 signature.
 message RenewResponsePayload {
   string id = 1;                    // UUID of the newly created pending record
   bytes client_nonce = 2;           // Echoed from RenewRequestPayload
@@ -133,7 +133,7 @@ message RenewResponsePayload {
 ```
 
 On success the server creates a pending attestation record with a fresh `image_id`, sets
-`vm_registration.pending_record_id`, signs the response payload with the server Ed25519 identity
+`vm_registration.pending_record_id`, signs the response payload with the server ML-DSA-87 identity
 key, and returns the pending record UUID and the server-generated artifacts.
 
 The pending record is promoted to current automatically on the next successful attestation
@@ -148,7 +148,7 @@ that presents the new `image_id`.
 6. Two-step record lookup (same as `/v1/attest/report`)
 7. Check registration is enabled and has no existing pending record
 8. Verify report signature
-9. Create pending record, sign response payload with Ed25519, return `id` + `artifacts`
+9. Create pending record, sign response payload with ML-DSA-87, return `id` + `artifacts`
 
 **Error Responses**:
 - `400 Bad Request`: Invalid protobuf message
@@ -165,8 +165,8 @@ Verify an attestation report, unseal VMK from sealed blob, and return session-en
 message AttestationRequest {
   bytes report_data = 1;           // SEV-SNP attestation report (binary, 1184 bytes)
   bytes server_nonce = 2;           // Server nonce (64 bytes) used for binding
-  bytes client_pub_bytes = 3;       // X25519 Session Public Key (32 bytes)
-  bytes sealed_blob = 4;           // HPKE-encrypted VMK blob [Encapped_Key (32 bytes) || Ciphertext]
+  bytes client_pub_bytes = 3;       // X-Wing Session Public Key (1216 bytes)
+  bytes sealed_blob = 4;           // HPKE-encrypted VMK blob [Encapped_Key (1120 bytes) || Ciphertext]
 }
 ```
 
@@ -174,7 +174,7 @@ message AttestationRequest {
 ```protobuf
 message AttestationResponse {
   bool success = 1;                // true if attestation passed
-  bytes encapped_key = 2;           // HPKE Encapsulated Key (32 bytes) - Server Ephemeral Pub
+  bytes encapped_key = 2;           // HPKE X-Wing Encapsulated Key (1120 bytes)
   bytes ciphertext = 3;             // Session-encrypted VMK (HPKE ciphertext)
   string error_message = 4;         // Error description (if !success)
 }
@@ -182,7 +182,7 @@ message AttestationResponse {
 
 **Verification Process** (in order):
 
-1. Validate request fields (server_nonce: 64 bytes, client_pub_bytes: 32 bytes, sealed_blob: >= 32 bytes)
+1. Validate request fields (server_nonce: 64 bytes, client_pub_bytes: 1216 bytes, sealed_blob: >= 1120 bytes)
 2. Parse report with sev call from bytes
 3. Verify the stateless nonce from the report.report_data - ensure it is signed by , signed with an ephemeral secret, and has not expired within 60 seconds.
 4. Verify hash binding - SHA512(server_nonce || client_pub_bytes) must match report.report_data (64 bytes)
@@ -340,9 +340,9 @@ Currently, there is no rate limiting implemented. Consider adding rate limiting 
 
 3. **Input Validation**: All file uploads are validated for size limits. File paths are sanitized to prevent directory traversal.
 
-4. **Key Encryption**: ID-Block keys, Auth-Block keys, and unsealing private keys are all encrypted with HPKE (Hybrid Public Key Encryption) using X25519HkdfSha256, HkdfSha256, and AesGcm256 before storage. The ingestion private key (`/data/auth/ingestion.key`) must be backed up securely - if lost, encrypted keys cannot be recovered. The ingestion public key is available via `GET /v1/public/info` for TOFU and client-side encryption. ID and Auth key files are deleted from the artifacts folder after encryption and storage in the database.
+4. **Key Encryption**: ID-Block keys, Auth-Block keys, and unsealing private keys are all encrypted with HPKE (Hybrid Public Key Encryption) using the X-Wing KEM (X25519 + ML-KEM-768, post-quantum hybrid), HkdfSha256, and AesGcm256 before storage. The ingestion private key (`/data/auth/ingestion.key`) must be backed up securely - if lost, encrypted keys cannot be recovered. The ingestion public key is available via `GET /v1/public/info` for TOFU and client-side encryption. ID and Auth key files are deleted from the artifacts folder after encryption and storage in the database.
 
-5. **Server Identity Key**: The server generates a stable Ed25519 signing keypair on first start and persists it at `/data/auth/identity.key` (private, PKCS#8 DER in PEM, mode 0400) and `/data/auth/identity.pub` (public, raw 32 bytes in PEM). The private key is used to sign artifacts sent to guests in RenewResponse messages. The public key is exposed via `GET /v1/public/info` and is meant to be baked into the guest initrd during image conversion, so the guest can verify artifact authenticity without trusting the network. Back up `identity.key` alongside `ingestion.key` - regenerating it would invalidate all previously prepared guest images.
+5. **Server Identity Key**: The server generates a stable ML-DSA-87 (FIPS 204) signing keypair on first start and persists it at `/data/auth/identity.key` (private, PKCS#8 DER in PEM, mode 0400) and `/data/auth/identity.pub` (public, raw 2592 bytes in PEM). The private key is used to sign artifacts sent to guests in RenewResponse messages. The public key is exposed via `GET /v1/public/info` and is meant to be baked into the guest initrd during image conversion, so the guest can verify artifact authenticity without trusting the network. Back up `identity.key` alongside `ingestion.key` - regenerating it would invalidate all previously prepared guest images.
 
 6. **TOFU (Trust On First Use)**: During `config login`, the client makes a raw TLS connection to
    the server and captures the certificate chain from the handshake.  A second connection verifies
@@ -358,4 +358,4 @@ Currently, there is no rate limiting implemented. Consider adding rate limiting 
    In both cases the user is shown fingerprints to verify out-of-band before confirmation.  All
    stored values are removed on `config logout`.
 
-7. **Key Format**: All X25519 keys (unsealing and ingestion) use a non-standard PEM format (raw 32-byte keys wrapped in PEM). This is NOT standard PKCS#8 format. Standard tools like `openssl` may not recognize this format, but it works correctly with SnpGuard.
+7. **Key Format**: All X-Wing keys (unsealing and ingestion) use a non-standard PEM format (raw keys wrapped in PEM: the 32-byte X-Wing seed for private keys, 1216 bytes for public keys). This is NOT standard PKCS#8 format. Standard tools like `openssl` may not recognize this format, but it works correctly with SnpGuard.
