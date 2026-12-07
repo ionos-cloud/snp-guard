@@ -276,7 +276,23 @@ enum ManageCmd {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            // Print the whole error chain on one line with a single write().
+            // In initramfs stderr goes to /dev/kmsg, where every write()
+            // becomes a separate, rate-limited log record: the default
+            // multi-line report of an unbuffered stderr is split into dozens
+            // of fragments and the actual cause gets dropped.
+            let msg = format!("Error: {:#}\n", e);
+            let _ = io::stderr().write_all(msg.as_bytes());
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
     // Install aws-lc-rs as the rustls crypto provider before any TLS operations
     // (prefers the X25519MLKEM768 post-quantum hybrid key exchange).
     // Required for the raw TLS connection used during TOFU cert capture.
