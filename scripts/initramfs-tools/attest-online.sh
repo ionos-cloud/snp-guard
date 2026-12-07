@@ -53,7 +53,23 @@ panic() {
     echo "PANIC: $*"
     echo "PANIC:"
     echo
-    exec sh
+
+    # Start the rescue shell on the console. stdout and stderr of this
+    # script go to /dev/kmsg, so a shell inheriting them would write its
+    # prompt and all output into the kernel log instead of the console.
+    # Same approach as panic() in initramfs-tools /scripts/functions:
+    # setsid + opening the tty makes it the controlling terminal (job
+    # control, Ctrl-C).
+    console=
+    read -r console _ </proc/consoles 2>/dev/null || true
+    [ "$console" = "tty0" ] && console="tty1"
+    console="/dev/${console:-console}"
+    if command -v setsid >/dev/null 2>&1; then
+        setsid sh -c "exec sh -i <>$console 1>&0 2>&1"
+    else
+        sh -i <>"$console" 1>&0 2>&1
+    fi
+    exit 1
 }
 
 echo
