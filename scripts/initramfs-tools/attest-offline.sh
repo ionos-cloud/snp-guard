@@ -60,6 +60,14 @@ esac
 # dmesg for post-mortem inspection.
 exec > /dev/kmsg 2>&1
 
+# Writes to /dev/kmsg from userspace are rate limited by default (about 10
+# records per 5 seconds), so error reports and PANIC lines emitted in a burst
+# are silently dropped. Disable the limit while this script runs; the
+# previous value is restored on success. Fails harmlessly if the setting was
+# locked on the kernel command line (printk.devkmsg=).
+DEVKMSG_SAVED="$(cat /proc/sys/kernel/printk_devkmsg 2>/dev/null)"
+echo on > /proc/sys/kernel/printk_devkmsg 2>/dev/null || true
+
 . /scripts/functions
 
 panic() {
@@ -246,3 +254,6 @@ echo
 
 # Ensure the ROOT variable is overridden
 echo "ROOT=/dev/mapper/cryptroot" >> /conf/param.conf
+
+# Restore the /dev/kmsg rate limit for the booted system
+[ -n "$DEVKMSG_SAVED" ] && echo "$DEVKMSG_SAVED" > /proc/sys/kernel/printk_devkmsg 2>/dev/null || true
