@@ -25,6 +25,7 @@ use hpke::{
     Deserializable, OpModeR, OpModeS, Serializable,
 };
 use sev::firmware::guest::AttestationReport;
+use sev::firmware::host::TcbVersion;
 use sev::parser::ByteParser;
 use sha2::{Digest, Sha512};
 
@@ -184,8 +185,8 @@ async fn verify_request_common(
 ///
 /// Checks that are identical across every flow once the DB records are in hand:
 ///   1. Registration is enabled (enabled flag lives on vm_registration).
-///   2. All four TCB component versions meet the stored minimums
-///      (min_tcb_* live on the attestation record).
+///   2. The report's TCB versions meet the stored minimums
+///      (min_tcb_* live on the attestation record), see `verify_tcb_policy`.
 ///
 /// `verify_snp_report` must be called before this function.
 fn verify_vm_policy(
@@ -197,32 +198,51 @@ fn verify_vm_policy(
         return Err("Attestation record is disabled".to_string());
     }
 
-    let tcb = &report.current_tcb;
-    if tcb.bootloader < attestation_record.min_tcb_bootloader as u8 {
-        return Err(format!(
-            "Bootloader TCB version {} below minimum requirement {}",
-            tcb.bootloader, attestation_record.min_tcb_bootloader
-        ));
-    }
-    if tcb.tee < attestation_record.min_tcb_tee as u8 {
-        return Err(format!(
-            "TEE TCB version {} below minimum requirement {}",
-            tcb.tee, attestation_record.min_tcb_tee
-        ));
-    }
-    if tcb.snp < attestation_record.min_tcb_snp as u8 {
-        return Err(format!(
-            "SNP TCB version {} below minimum requirement {}",
-            tcb.snp, attestation_record.min_tcb_snp
-        ));
-    }
-    if tcb.microcode < attestation_record.min_tcb_microcode as u8 {
-        return Err(format!(
-            "Microcode TCB version {} below minimum requirement {}",
-            tcb.microcode, attestation_record.min_tcb_microcode
-        ));
-    }
+    let min = TcbVersion {
+        fmc: None,
+        bootloader: attestation_record.min_tcb_bootloader as u8,
+        tee: attestation_record.min_tcb_tee as u8,
+        snp: attestation_record.min_tcb_snp as u8,
+        microcode: attestation_record.min_tcb_microcode as u8,
+    };
+    verify_tcb_policy(report, &min)
+}
 
+/// Every TCB component version of the report must meet the minimum, in:
+///   - REPORTED_TCB: the TCB version of the VCEK that signed the report
+///     (ABI spec, Table 23). It is the only TCB value bound to the signing
+///     key: the signature check (`verify_report_signature`) fetches the VCEK
+///     certificate for exactly this TCB and requires its TCB to match.
+///     Firmware can derive a VCEK only for TCB versions up to its own
+///     (ABI spec, 2.3), so a VCEK leaked from vulnerable firmware can sign
+///     reports with any CURRENT_TCB, but not with a REPORTED_TCB above the
+///     vulnerable version.
+///   - LAUNCH_TCB: the CurrentTcb when the guest was launched or imported;
+///     it stays below CURRENT_TCB after a live firmware upgrade.
+///   - CURRENT_TCB: the firmware running now.
+///
+/// COMMITTED_TCB needs no check: firmware keeps REPORTED_TCB <= COMMITTED_TCB
+/// <= CURRENT_TCB (ABI spec, 3.3 and 8.6).
+fn verify_tcb_policy(report: &AttestationReport, min: &TcbVersion) -> Result<(), String> {
+    for (name, tcb) in [
+        ("Reported", &report.reported_tcb),
+        ("Launch", &report.launch_tcb),
+        ("Current", &report.current_tcb),
+    ] {
+        for (component, version, minimum) in [
+            ("bootloader", tcb.bootloader, min.bootloader),
+            ("TEE", tcb.tee, min.tee),
+            ("SNP", tcb.snp, min.snp),
+            ("microcode", tcb.microcode, min.microcode),
+        ] {
+            if version < minimum {
+                return Err(format!(
+                    "{} TCB {} version {} below minimum requirement {}",
+                    name, component, version, minimum
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -936,4 +956,89 @@ pub async fn auth_token_valid(state: &ServiceState, token_plain: &str) -> Result
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tcb(bootloader: u8, tee: u8, snp: u8, microcode: u8) -> TcbVersion {
+        TcbVersion {
+            fmc: None,
+            bootloader,
+            tee,
+            snp,
+            microcode,
+        }
+    }
+
+    fn report(reported: TcbVersion, launch: TcbVersion, current: TcbVersion) -> AttestationReport {
+        AttestationReport {
+            reported_tcb: reported,
+            launch_tcb: launch,
+            current_tcb: current,
+            committed_tcb: reported,
+            ..Default::default()
+        }
+    }
+
+    const MIN: TcbVersion = TcbVersion {
+        fmc: None,
+        bootloader: 9,
+        tee: 0,
+        snp: 23,
+        microcode: 72,
+    };
+
+    #[test]
+    fn tcb_policy_accepts_all_at_or_above_minimum() {
+        let at = tcb(9, 0, 23, 72);
+        let above = tcb(10, 1, 24, 80);
+        assert!(verify_tcb_policy(&report(at, at, at), &MIN).is_ok());
+        assert!(verify_tcb_policy(&report(at, at, above), &MIN).is_ok());
+    }
+
+    // A VCEK leaked from vulnerable firmware signs reports with its own
+    // (old) REPORTED_TCB, whatever CURRENT_TCB claims.
+    #[test]
+    fn tcb_policy_rejects_reported_below_minimum() {
+        let ok = tcb(10, 1, 24, 80);
+        let err = verify_tcb_policy(&report(tcb(9, 0, 22, 72), ok, ok), &MIN).unwrap_err();
+        assert_eq!(
+            err,
+            "Reported TCB SNP version 22 below minimum requirement 23"
+        );
+    }
+
+    // Launched under old firmware, then live-upgraded.
+    #[test]
+    fn tcb_policy_rejects_launch_below_minimum() {
+        let ok = tcb(10, 1, 24, 80);
+        let err = verify_tcb_policy(&report(ok, tcb(9, 0, 23, 71), ok), &MIN).unwrap_err();
+        assert_eq!(
+            err,
+            "Launch TCB microcode version 71 below minimum requirement 72"
+        );
+    }
+
+    #[test]
+    fn tcb_policy_rejects_current_below_minimum() {
+        let ok = tcb(10, 1, 24, 80);
+        let err = verify_tcb_policy(&report(ok, ok, tcb(8, 0, 23, 72)), &MIN).unwrap_err();
+        assert_eq!(
+            err,
+            "Current TCB bootloader version 8 below minimum requirement 9"
+        );
+    }
+
+    #[test]
+    fn tcb_policy_checks_every_component() {
+        let ok = tcb(10, 1, 24, 80);
+        let min = tcb(0, 2, 0, 0);
+        let err = verify_tcb_policy(&report(tcb(10, 1, 24, 80), ok, ok), &min).unwrap_err();
+        assert_eq!(
+            err,
+            "Reported TCB TEE version 1 below minimum requirement 2"
+        );
+    }
 }
