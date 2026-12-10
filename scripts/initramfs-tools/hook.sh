@@ -18,6 +18,9 @@ esac
 # SEV-SNP guest driver
 force_load sev-guest
 
+# For a rootfs converted with --integrity
+manual_add_modules dm-integrity
+
 # SnpGuard client
 copy_exec /usr/bin/snpguard-client /usr/bin
 

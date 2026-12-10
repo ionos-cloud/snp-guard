@@ -141,6 +141,10 @@ enum Command {
         /// successful online attestation, allowing subsequent boots to proceed without network.
         #[arg(long)]
         offline_attestation: bool,
+        /// Authenticated rootfs encryption: LUKS2 + dm-integrity (aes-gcm-random), detects
+        /// modified sectors. Costs disk space, write speed and a full wipe during convert.
+        #[arg(long, conflicts_with = "no_hardening")]
+        integrity: bool,
     },
     /// Create a minimal launch-config.json in a staging directory for use with
     /// 'embed --in-staging'. Intended for the --no-hardening workflow where
@@ -981,6 +985,7 @@ fn encrypt_and_copy_rootfs(
     source_rootfs: &str,
     target_rootfs: &str,
     vmk: &[u8],
+    integrity: bool,
 ) -> Result<()> {
     use guestfs::{MkfsOptArgs, UmountOptArgs};
 
@@ -1030,8 +1035,23 @@ fn encrypt_and_copy_rootfs(
     // Convert VMK to string for LUKS
     let luks_key = hex::encode(vmk);
 
-    g.luks_format(target_rootfs, &luks_key, 0)
-        .map_err(|e| anyhow!("Failed to format LUKS: {:?}", e))?;
+    if integrity {
+        // luks_format has no integrity option, so cook our own command line
+        println!("Format LUKS2 with dm-integrity (aes-gcm-random), wiping the partition...");
+        g.debug(
+            "sh",
+            &[&format!(
+                "printf %s {} | cryptsetup luksFormat --type luks2 \
+                 --cipher aes-gcm-random --integrity aead --sector-size 4096 \
+                 --batch-mode --key-file - {}",
+                luks_key, target_rootfs
+            )],
+        )
+        .map_err(|e| anyhow!("Failed to format LUKS with integrity: {:?}", e))?;
+    } else {
+        g.luks_format(target_rootfs, &luks_key, 0)
+            .map_err(|e| anyhow!("Failed to format LUKS: {:?}", e))?;
+    }
 
     // Set the LUKS label before luks_open: once dm-crypt holds the device via
     // bd_link_disk_holder, cryptsetup config cannot reopen the raw partition for
@@ -1493,6 +1513,7 @@ fn run_convert(
     no_hardening: bool,
     interactive: bool,
     offline_attestation: bool,
+    integrity: bool,
 ) -> Result<()> {
     let musl_client_path = find_snpguard_client()?;
     let musl_client_path = musl_client_path.to_string_lossy();
@@ -1701,7 +1722,14 @@ fn run_convert(
 
     if !no_hardening {
         println!("Encrypting root filesystem with LUKS2...");
-        encrypt_and_copy_rootfs(&g, &scratch_rootfs, &source_rootfs, &target_rootfs, &vmk)?;
+        encrypt_and_copy_rootfs(
+            &g,
+            &scratch_rootfs,
+            &source_rootfs,
+            &target_rootfs,
+            &vmk,
+            integrity,
+        )?;
 
         // Resolve CA cert path.  ca.pem only exists when the server uses a self-signed
         // or private CA; for public CA deployments (platform TLS) it is intentionally
@@ -2122,6 +2150,7 @@ fn main() -> Result<()> {
             no_hardening,
             interactive,
             offline_attestation,
+            integrity,
         } => run_convert(
             &in_image,
             &out_image,
@@ -2134,6 +2163,7 @@ fn main() -> Result<()> {
             no_hardening,
             interactive,
             offline_attestation,
+            integrity,
         ),
         Command::MakeLaunchConfig {
             staging_dir,
