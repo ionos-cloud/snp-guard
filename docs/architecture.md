@@ -403,9 +403,10 @@ Keys are stored encrypted in the database (id_key_encrypted, auth_key_encrypted 
 
 ### External Tools
 
-- **snpguest**: Included as git submodule, built automatically, used
+- **snpguest**: [virtee/snpguest](https://github.com/virtee/snpguest),
+  installed by `make build-snpguest` (or in the Docker image), used
   only on server side to generate measurements and ID/Auth launch
-  blocks
+  blocks and to verify attestation reports
 
 - **mksquashfs**: Required for SquashFS artifact generation
 

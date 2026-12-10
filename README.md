@@ -92,15 +92,6 @@ manage measurements.
 
 ## Quick Start
 
-If you're cloning the repository for the first time, initialize the
-git submodules:
-
-```bash
-git submodule update --init --recursive
-```
-
-This is required because `snpguest` is included as a git submodule.
-
 ### 1. Attestation Server & Web Dashboard
 
 Generate TLS certificates:

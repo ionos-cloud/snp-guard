@@ -58,7 +58,6 @@ Then clone and build:
 ```bash
 git clone <repository-url>
 cd snp-guard
-git submodule update --init --recursive
 make build
 ```
 
@@ -632,7 +631,7 @@ All management commands use stored config by default (from `config login`), or p
 **Problem**: Server cannot verify the attestation report
 
 **Solutions**:
-- The server uses the integrated `snpguest` binary built from the submodule
+- The server uses the `snpguest` binary from [virtee/snpguest](https://github.com/virtee/snpguest)
 - Check network connectivity to AMD KDS (for certificate fetching)
 - Verify the attestation report is not corrupted
 - Check that the CPU family detection is correct
