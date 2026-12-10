@@ -29,9 +29,9 @@ RUN cargo build --release --bin snpguard-client --target x86_64-unknown-linux-mu
 RUN cargo build --release --bin snpguard-image
 RUN cargo build --release --bin snpguard-server
 
-# Build snpguest (static, MUSL) required by the server to generate measurements
-RUN cargo install --git https://github.com/rouming/snpguest.git \
-    --rev 206f776e2407bac8dbce70836da9df0e883dc55f \
+# Build snpguest, used by the server for measurements and report verification
+RUN cargo install --locked --git https://github.com/virtee/snpguest.git \
+    --rev bac41e2aa1d3873e6594713ba74d2eba4557a0fb \
     --root /usr/local \
     snpguest
 

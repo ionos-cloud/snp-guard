@@ -11,8 +11,8 @@ use std::process::Command;
 /// Locate the snpguest binary.
 ///
 /// In Docker/installed deployments snpguest is placed alongside the server
-/// binary (e.g. both in /usr/local/bin/).  In local dev builds it lives in
-/// the snpguest workspace member output directory.
+/// binary (e.g. both in /usr/local/bin/).  In local dev builds it is
+/// installed by `make build-snpguest` into target/snpguest/.
 fn find_snpguest() -> Result<PathBuf> {
     let exe_dir = std::env::current_exe()?
         .parent()
@@ -25,8 +25,8 @@ fn find_snpguest() -> Result<PathBuf> {
         return Ok(sibling);
     }
 
-    // Local dev: snpguest is built with MUSL target (matches Makefile build-snpguest).
-    Ok(exe_dir.join("../../snpguest/target/x86_64-unknown-linux-musl/release/snpguest"))
+    // Local dev: target/<profile>/../snpguest/bin/snpguest
+    Ok(exe_dir.join("../snpguest/bin/snpguest"))
 }
 
 /// Wraps 'snpguest generate measurement' then 'snpguest generate id-block'

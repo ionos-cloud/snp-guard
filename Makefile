@@ -10,6 +10,8 @@ else
 endif
 DATA_DIR ?= ./data
 CLIENT_TARGET := x86_64-unknown-linux-musl
+SNPGUEST_GIT := https://github.com/virtee/snpguest.git
+SNPGUEST_REV := bac41e2aa1d3873e6594713ba74d2eba4557a0fb
 
 .PHONY: all build build-server build-client build-image build-snpguest clean help
 
@@ -31,10 +33,9 @@ build-client: ## Build Guest Client (Static)
 build-image: build-client ## Build Image Tool
 	$(CARGO) build $(PROFILE_FLAG) --bin snpguard-image
 
-build-snpguest: ## Build snpguest tool (Static)
-	@echo "Ensuring MUSL target..."
-	rustup target add $(CLIENT_TARGET) || true
-	cd snpguest && $(CARGO) build $(PROFILE_FLAG) --target $(CLIENT_TARGET)
+build-snpguest: ## Build snpguest tool (virtee upstream)
+	$(CARGO) install --locked --git $(SNPGUEST_GIT) --rev $(SNPGUEST_REV) \
+		--root target/snpguest snpguest
 
 run-server: build-snpguest ## Run the Server locally
 	export DATA_DIR="$(DATA_DIR)"; \

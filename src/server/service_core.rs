@@ -200,10 +200,10 @@ fn verify_vm_policy(
 
     let min = TcbVersion {
         fmc: None,
-        bootloader: attestation_record.min_tcb_bootloader as u8,
+        bootloader: Some(attestation_record.min_tcb_bootloader as u8),
         tee: attestation_record.min_tcb_tee as u8,
         snp: attestation_record.min_tcb_snp as u8,
-        microcode: attestation_record.min_tcb_microcode as u8,
+        microcode: Some(attestation_record.min_tcb_microcode as u8),
     };
     verify_tcb_policy(report, &min)
 }
@@ -231,10 +231,12 @@ fn verify_tcb_policy(report: &AttestationReport, min: &TcbVersion) -> Result<(),
     ] {
         for (component, version, minimum) in [
             ("bootloader", tcb.bootloader, min.bootloader),
-            ("TEE", tcb.tee, min.tee),
-            ("SNP", tcb.snp, min.snp),
+            ("TEE", Some(tcb.tee), Some(min.tee)),
+            ("SNP", Some(tcb.snp), Some(min.snp)),
             ("microcode", tcb.microcode, min.microcode),
         ] {
+            // Venice has no bootloader and microcode SVN: absent counts as 0
+            let (version, minimum) = (version.unwrap_or(0), minimum.unwrap_or(0));
             if version < minimum {
                 return Err(format!(
                     "{} TCB {} version {} below minimum requirement {}",
@@ -965,10 +967,10 @@ mod tests {
     fn tcb(bootloader: u8, tee: u8, snp: u8, microcode: u8) -> TcbVersion {
         TcbVersion {
             fmc: None,
-            bootloader,
+            bootloader: Some(bootloader),
             tee,
             snp,
-            microcode,
+            microcode: Some(microcode),
         }
     }
 
@@ -984,10 +986,10 @@ mod tests {
 
     const MIN: TcbVersion = TcbVersion {
         fmc: None,
-        bootloader: 9,
+        bootloader: Some(9),
         tee: 0,
         snp: 23,
-        microcode: 72,
+        microcode: Some(72),
     };
 
     #[test]
@@ -1039,6 +1041,23 @@ mod tests {
         assert_eq!(
             err,
             "Reported TCB TEE version 1 below minimum requirement 2"
+        );
+    }
+
+    // No bootloader and microcode SVN (Venice): a minimum above 0 rejects.
+    #[test]
+    fn tcb_policy_treats_absent_component_as_zero() {
+        let none = TcbVersion {
+            bootloader: None,
+            microcode: None,
+            ..tcb(0, 1, 24, 0)
+        };
+        let min = tcb(0, 0, 23, 0);
+        assert!(verify_tcb_policy(&report(none, none, none), &min).is_ok());
+        let err = verify_tcb_policy(&report(none, none, none), &MIN).unwrap_err();
+        assert_eq!(
+            err,
+            "Reported TCB bootloader version 0 below minimum requirement 9"
         );
     }
 }
