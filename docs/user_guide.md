@@ -162,7 +162,7 @@ cargo run --release --bin \
 **What the conversion does:**
 
 1. Increase the target QCOW image and root filesystem partition sizes
-1. Encrypts the target root filesystem with LUKS2 (label: `snpguard-luks`)
+1. Encrypts the target root filesystem with LUKS2 (label: `snpguard-luks`), with dm-integrity if `--integrity` is given
 1. Generates a random Volume Master Key (VMK) for disk encryption
 1. Generates an unsealing keypair internally (used to encrypt the VMK)
 1. Encrypts the unsealing private key using the public SnpGuard server's ingestion key and places it in the staging directory
@@ -186,11 +186,21 @@ cargo run --release --bin \
 
 **Notes:**
 
-- To use AMD SEV-SNP technology, SEV-SNP must be enabled in guest kernels, which is verified by the image tool. For example, default Debian cloud images support SEV-SNP starting from the Trixie distribution (Debian 13). Ubuntu introduced SEV-SNP support starting from Ubuntu Noble (Ubuntu 22.04).
+- To use AMD SEV-SNP technology, SEV-SNP must be enabled in guest kernels, which is verified by the image tool. For example, default Debian cloud images support SEV-SNP starting from the Trixie distribution (Debian 13). Ubuntu introduced SEV-SNP support starting from Ubuntu Noble (Ubuntu 24.04).
 - The image tool requires `qemu-img` and `libguestfs` to be installed on the system for the `convert` subcommand to inspecet and modify the QCOW2 image.
 - The image tool lists the available kernels and initrd images with their kernel parameters. By default, the GRUB default kernel is selected automatically; if no default is set in the GRUB configuration, the first SEV-SNP supported entry is used. Pass `--interactive` to be prompted to choose interactively instead.
 - The OVMF firmware binary must include `SNP_KERNEL_HASHES`, which is achieved by the special AmdSevX64 build. Refer to [this guide](https://rouming.github.io/2025/04/01/coco-with-amd-sev.html#guest-ovmf-firmware) to build OVMF with `SNP_KERNEL_HASHES` enabled.
 - For the image `convert` tool, if you've run `snpguard-client config login`, the attestation URL, ingestion public key, CA certificate, and identity public key will be read from the stored configuration. Otherwise, you must provide them via `--attest-url`, `--ingestion-public-key`, `--ca-cert`, and `--identity-pub` options.
+
+**Authenticated Encryption (`--integrity`)**
+
+By default the root filesystem is encrypted with plain LUKS2 (`aes-xts-plain64`):
+the host cannot read the disk, but it can modify sectors unnoticed. Pass
+`--integrity` to format it as LUKS2 with dm-integrity (`aes-gcm-random`, AEAD)
+instead: every sector carries an authentication tag, and a modified sector fails
+to read. Costs disk space for the tags, write performance, and a full wipe of the
+partition during `convert`, which also makes the image fully allocated (about the
+size of the disk). Cannot be combined with `--no-hardening`.
 
 **Offline Attestation Mode (`--offline-attestation`)**
 

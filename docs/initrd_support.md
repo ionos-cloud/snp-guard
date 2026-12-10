@@ -6,7 +6,7 @@ SnpGuard supports **initramfs-tools** (used by Ubuntu/Debian) for installing att
 
 The attestation hooks are automatically installed during the image conversion phase using `snpguard-image convert`. The conversion process:
 
-1. Encrypts the root filesystem with LUKS2 (label: `snpguard-luks`)
+1. Encrypts the root filesystem with LUKS2 (label: `snpguard-luks`), with dm-integrity if `--integrity` is given
 2. Installs `cryptsetup-initramfs` package in the guest image
 3. Writes `/etc/default/grub.d/90_snpguard.cfg` disabling UUID/PARTUUID in grub entries
 4. Rewrites the root entry in `/etc/fstab` to `/dev/mapper/cryptroot`
@@ -30,7 +30,8 @@ The image conversion installs two files:
    - Purpose: Runs during initrd generation to include the SnpGuard client binary and configuration files
    - Includes: `snpguard-client` binary, identity public key, attestation URL, sealed VMK blob, and
      CA certificate (only present for self-signed / private CA deployments; omitted when the server
-     uses a public CA since the client falls back to its built-in webpki root bundle)
+     uses a public CA since the client falls back to its built-in webpki root bundle),
+     and the `dm-integrity` module for a root converted with `--integrity`
 
 2. **Attestation Script** (`scripts/initramfs-tools/attest-online.sh` or `attest-offline.sh`):
    - Installed at: `/etc/initramfs-tools/scripts/local-top/snpguard-attest`

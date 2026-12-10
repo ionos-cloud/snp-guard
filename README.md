@@ -191,6 +191,12 @@ which is achieved by the special AmdSevX64 build. Refer to [this
 guide](https://rouming.github.io/2025/04/01/coco-with-amd-sev.html#guest-ovmf-firmware)
 to build OVMF with `SNP_KERNEL_HASHES` enabled.
 
+**Note 6 (authenticated encryption):** Plain LUKS2 hides the disk
+contents from the host, but does not detect modified sectors. Pass
+`--integrity` to `snpguard-image convert` to use LUKS2 with
+dm-integrity (AEAD) instead: a sector modified by the host fails to
+read. Costs disk space, write performance and a fully allocated image.
+
 ### 4. Register Attestation Record
 
 Register the new image with the server. This uploads the measurements
